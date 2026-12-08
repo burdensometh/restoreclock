@@ -1,11 +1,13 @@
 package planner
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 	"time"
 
 	"restoreclock/evidence"
+	"restoreclock/scope"
 	"restoreclock/source"
 )
 
@@ -31,11 +33,62 @@ func (b *Builder) Build(reg source.Registry, all map[string]evidence.ComponentEv
 	if err := reg.Validate(); err != nil {
 		return Plan{}, err
 	}
-	registryID, err := reg.Identity()
+	order, err := reg.RestoreOrder()
 	if err != nil {
 		return Plan{}, err
 	}
-	order, err := reg.RestoreOrder()
+	return b.build(reg, all, order, order, "", nil)
+}
+
+// BuildScoped plans a restore that is confined to a frozen closure. Evidence
+// and cut selection consider only closure members, and barriers are evaluated
+// only when every member of the barrier belongs to the closure. A barrier that
+// crosses the closure boundary means the closure itself is malformed and the
+// request is refused rather than silently split.
+func (b *Builder) BuildScoped(reg source.Registry, sc scope.Closure, all map[string]evidence.ComponentEvidence) (Plan, error) {
+	if err := reg.Validate(); err != nil {
+		return Plan{}, err
+	}
+	if err := sc.Validate(reg); err != nil {
+		return Plan{}, err
+	}
+	fullOrder, err := reg.RestoreOrder()
+	if err != nil {
+		return Plan{}, err
+	}
+	member := map[string]bool{}
+	for _, id := range sc.Components {
+		member[id] = true
+	}
+	order := make([]string, 0, len(sc.Components))
+	for _, id := range fullOrder {
+		if member[id] {
+			order = append(order, id)
+		}
+	}
+	if len(order) != len(sc.Components) {
+		return Plan{}, errors.New("scope components do not match registry topology")
+	}
+	// Defense in depth: barrierFailure must never see a partially-in-scope
+	// barrier, because that would split an atomic transaction.
+	for _, barrier := range reg.Barriers {
+		touches, fullyInside := false, true
+		for _, id := range barrier.Components {
+			if member[id] {
+				touches = true
+			} else {
+				fullyInside = false
+			}
+		}
+		if touches && !fullyInside {
+			return Plan{}, fmt.Errorf("barrier %s crosses the frozen closure boundary; closure is not barrier-safe", barrier.ID)
+		}
+	}
+	return b.build(reg, all, order, sc.Components, sc.ID, sc.Components)
+}
+
+func (b *Builder) build(reg source.Registry, all map[string]evidence.ComponentEvidence, order, frozenMembers []string, scopeID string, scopeComponents []string) (Plan, error) {
+	registryID, err := reg.Identity()
 	if err != nil {
 		return Plan{}, err
 	}
@@ -93,7 +146,7 @@ func (b *Builder) Build(reg source.Registry, all map[string]evidence.ComponentEv
 		if !available {
 			continue
 		}
-		if reason, ok := barrierFailure(reg, all, candidate); ok {
+		if reason, ok := barrierFailure(reg, all, candidate, frozenMembers); ok {
 			reasons = append(reasons, reason)
 			continue
 		}
@@ -106,15 +159,32 @@ func (b *Builder) Build(reg source.Registry, all map[string]evidence.ComponentEv
 			selections[id] = sel
 		}
 		plan := Plan{RegistryIdentity: registryID, RegistryGeneration: reg.Generation, CreatedAt: b.Clock.Now(), Cut: candidate,
-			Order: append([]string(nil), order...), Selections: selections, EvidenceIdentities: identities, Reasons: compactReasons(reasons)}
+			Order: append([]string(nil), order...), Selections: selections, EvidenceIdentities: identities, Reasons: compactReasons(reasons),
+			ScopeID: scopeID, ScopeComponents: append([]string(nil), scopeComponents...)}
 		plan.ID, err = plan.CanonicalID()
 		return plan, err
 	}
 	return Plan{}, &NoCommonCut{Reasons: compactReasons(reasons)}
 }
 
-func barrierFailure(reg source.Registry, all map[string]evidence.ComponentEvidence, cut time.Time) (Reason, bool) {
+// barrierFailure checks only barriers whose members are all inside the frozen
+// set. For whole-registry plans frozenMembers is the full active topology.
+func barrierFailure(reg source.Registry, all map[string]evidence.ComponentEvidence, cut time.Time, frozenMembers []string) (Reason, bool) {
+	inScope := map[string]bool{}
+	for _, id := range frozenMembers {
+		inScope[id] = true
+	}
 	for _, barrier := range reg.Barriers {
+		fullyInside := true
+		for _, component := range barrier.Components {
+			if !inScope[component] {
+				fullyInside = false
+				break
+			}
+		}
+		if !fullyInside {
+			continue
+		}
 		byTx := map[string]map[string]bool{}
 		atByTx := map[string]time.Time{}
 		for _, component := range barrier.Components {

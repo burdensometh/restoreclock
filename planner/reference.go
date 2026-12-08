@@ -39,7 +39,7 @@ func ReferenceCut(reg source.Registry, all map[string]evidence.ComponentEvidence
 		if !ok {
 			continue
 		}
-		if _, bad := barrierFailure(reg, all, cut); bad {
+		if _, bad := barrierFailure(reg, all, cut, ids); bad {
 			continue
 		}
 		return cut, true

@@ -7,11 +7,13 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
 	"restoreclock/evidence"
 	"restoreclock/planner"
+	"restoreclock/scope"
 	"restoreclock/source"
 )
 
@@ -25,6 +27,8 @@ func (h *HTTP) Handler() http.Handler {
 	mux.HandleFunc("/healthz", h.health)
 	mux.HandleFunc("/v1/registry", h.registry)
 	mux.HandleFunc("/v1/evidence", h.evidence)
+	mux.HandleFunc("/v1/closures", h.closures)
+	mux.HandleFunc("/v1/closures/", h.closure)
 	mux.HandleFunc("/v1/plans", h.plans)
 	mux.HandleFunc("/v1/plans/", h.plan)
 	mux.HandleFunc("/v1/runs", h.runs)
@@ -98,12 +102,50 @@ func (h *HTTP) evidence(w http.ResponseWriter, r *http.Request) {
 	respond(w, map[string]any{"receipt": receipt, "reused": reused}, err)
 }
 
+func (h *HTTP) closures(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		method(w)
+		return
+	}
+	var req struct {
+		Components []string `json:"components"`
+	}
+	if !h.decode(w, r, &req) {
+		return
+	}
+	c, err := h.O.CreateClosure(req.Components)
+	respond(w, c, err)
+}
+
+func (h *HTTP) closure(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		method(w)
+		return
+	}
+	id := strings.TrimPrefix(r.URL.Path, "/v1/closures/")
+	c, err := h.O.GetClosure(id)
+	respond(w, c, err)
+}
+
 func (h *HTTP) plans(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		method(w)
 		return
 	}
-	p, err := h.O.CreatePlan()
+	// The body is optional: a bare POST keeps the legacy whole-registry
+	// behaviour, while {"scope_id": ...} confines planning to a frozen closure.
+	var req struct {
+		ScopeID string `json:"scope_id"`
+	}
+	if r.Body != nil {
+		dec := json.NewDecoder(io.LimitReader(r.Body, h.bodyLimit()))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+			problem(w, 400, "json", err.Error())
+			return
+		}
+	}
+	p, err := h.O.CreatePlan(req.ScopeID)
 	respond(w, p, err)
 }
 func (h *HTTP) plan(w http.ResponseWriter, r *http.Request) {
@@ -164,17 +206,20 @@ func (h *HTTP) run(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *HTTP) decode(w http.ResponseWriter, r *http.Request, v any) bool {
-	max := h.MaxBody
-	if max <= 0 {
-		max = 4 << 20
-	}
-	dec := json.NewDecoder(io.LimitReader(r.Body, max))
+	dec := json.NewDecoder(io.LimitReader(r.Body, h.bodyLimit()))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {
 		problem(w, 400, "json", err.Error())
 		return false
 	}
 	return true
+}
+
+func (h *HTTP) bodyLimit() int64 {
+	if h.MaxBody <= 0 {
+		return 4 << 20
+	}
+	return h.MaxBody
 }
 
 func respond(w http.ResponseWriter, v any, err error) {
@@ -188,6 +233,10 @@ func respond(w http.ResponseWriter, v any, err error) {
 		writeJSON(w, 422, map[string]any{"error": "no_common_cut", "reasons": noCut.Reasons})
 	case errors.Is(err, ErrIdempotencyConflict), errors.Is(err, source.ErrGenerationConflict), errors.Is(err, evidence.ErrRevisionConflict):
 		problem(w, 409, "conflict", err.Error())
+	case errors.Is(err, scope.ErrEmptyRequest):
+		problem(w, 400, "empty_scope", err.Error())
+	case os.IsNotExist(err):
+		problem(w, 404, "not_found", err.Error())
 	default:
 		problem(w, 400, "request_failed", err.Error())
 	}

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -12,15 +13,21 @@ import (
 	"restoreclock/planner"
 	"restoreclock/readback"
 	"restoreclock/restore"
+	"restoreclock/scope"
 	"restoreclock/source"
 	"restoreclock/verify"
 )
+
+// ErrScopeMissing is returned when a scoped plan request names no closure.
+var ErrScopeMissing = errors.New("scope_id is required for a scoped plan")
 
 type Orchestrator struct {
 	Registry *source.Store
 	Evidence *evidence.Store
 	Plans    planner.Store
 	Planner  *planner.Builder
+	Scopes   scope.Store
+	Scoper   *scope.Builder
 	Runs     *restore.Engine
 	Reader   *readback.Reader
 	Verifier *verify.Verifier
@@ -28,16 +35,66 @@ type Orchestrator struct {
 	Receipts *Receipts
 }
 
-func (o *Orchestrator) CreatePlan() (planner.Plan, error) {
+// CreateClosure freezes the recovery closure for the requested component set:
+// upstream dependencies and whole barrier members are pulled in, retired
+// components are returned as exclusions. The closure is persisted by identity,
+// so repeated identical requests reuse one frozen answer.
+func (o *Orchestrator) CreateClosure(requested []string) (scope.Closure, error) {
+	reg, err := o.Registry.Load()
+	if err != nil {
+		return scope.Closure{}, err
+	}
+	c, err := o.Scoper.Compute(reg, requested)
+	if err != nil {
+		return scope.Closure{}, err
+	}
+	if err := o.Scopes.Put(c); err != nil {
+		return scope.Closure{}, err
+	}
+	return c, nil
+}
+
+// GetClosure reloads a frozen closure against the current registry generation.
+func (o *Orchestrator) GetClosure(id string) (scope.Closure, error) {
+	reg, err := o.Registry.Load()
+	if err != nil {
+		return scope.Closure{}, err
+	}
+	return o.Scopes.Get(id, reg)
+}
+
+// CreatePlan keeps the whole-registry behaviour for callers that pass no
+// scope. Scoped planning is the only path that may restore a strict subset:
+// every member comes from the frozen closure, and the plan carries its
+// identity so runs and verification cannot widen the set later.
+func (o *Orchestrator) CreatePlan(scopeID string) (planner.Plan, error) {
 	reg, err := o.Registry.Load()
 	if err != nil {
 		return planner.Plan{}, err
 	}
-	all, err := o.Evidence.LatestAll(reg.ActiveIDs())
+	if scopeID == "" {
+		all, err := o.Evidence.LatestAll(reg.ActiveIDs())
+		if err != nil {
+			return planner.Plan{}, err
+		}
+		p, err := o.Planner.Build(reg, all)
+		if err != nil {
+			return planner.Plan{}, err
+		}
+		if err = o.Plans.Put(p); err != nil {
+			return planner.Plan{}, err
+		}
+		return p, nil
+	}
+	sc, err := o.Scopes.Get(scopeID, reg)
 	if err != nil {
 		return planner.Plan{}, err
 	}
-	p, err := o.Planner.Build(reg, all)
+	all, err := o.Evidence.LatestAll(sc.Components)
+	if err != nil {
+		return planner.Plan{}, err
+	}
+	p, err := o.Planner.BuildScoped(reg, sc, all)
 	if err != nil {
 		return planner.Plan{}, err
 	}

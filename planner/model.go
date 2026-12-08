@@ -20,6 +20,12 @@ type Plan struct {
 	Selections         map[string]evidence.Selection `json:"selections"`
 	EvidenceIdentities map[string]string             `json:"evidence_identities"`
 	Reasons            []Reason                      `json:"reasons"`
+	// ScopeID is empty for legacy whole-registry plans. A scoped plan freezes
+	// the closure identity here so runs and verification cannot widen it.
+	ScopeID string `json:"scope_id,omitempty"`
+	// ScopeComponents is the frozen closure member set when ScopeID is set.
+	// Order follows the registry restore order restricted to the closure.
+	ScopeComponents []string `json:"scope_components,omitempty"`
 }
 
 type Reason struct {

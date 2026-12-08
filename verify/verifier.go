@@ -48,10 +48,26 @@ func (v *Verifier) Verify(reg source.Registry, plan planner.Plan, run restore.Ru
 	if err != nil {
 		return Report{}, err
 	}
-	if equalStrings(order, plan.Order) {
-		add("dependency_order", true, "plan follows active registry topology")
+	// A scoped plan freezes its own member set: the verifier must judge order
+	// against the closure, not the whole active registry. Legacy plans carry
+	// no scope and fall back to the full topology.
+	expectedOrder := order
+	inScope := map[string]bool{}
+	if len(plan.ScopeComponents) > 0 {
+		for _, id := range plan.ScopeComponents {
+			inScope[id] = true
+		}
+		expectedOrder = make([]string, 0, len(plan.ScopeComponents))
+		for _, id := range order {
+			if inScope[id] {
+				expectedOrder = append(expectedOrder, id)
+			}
+		}
+	}
+	if equalStrings(expectedOrder, plan.Order) {
+		add("dependency_order", true, "plan follows frozen closure topology")
 	} else {
-		add("dependency_order", false, "plan order differs from registry topology")
+		add("dependency_order", false, "plan order differs from frozen closure topology")
 	}
 	for _, id := range plan.Order {
 		sel, ok := plan.Selections[id]
@@ -70,6 +86,9 @@ func (v *Verifier) Verify(reg source.Registry, plan planner.Plan, run restore.Ru
 			add("sequence:"+id, true, "readback sequence is bounded by plan")
 		}
 	}
+	// The readback view only contains plan.Order components, and the closure
+	// rule guarantees every upstream dependency is a member, so references
+	// observed inside the view must resolve within it.
 	for id, entry := range view.Ledger {
 		if _, ok := view.Accounts[entry.AccountID]; !ok {
 			add("ledger_ref:"+id, false, "ledger account "+entry.AccountID+" is absent at common cut")
@@ -118,6 +137,21 @@ func (v *Verifier) Verify(reg source.Registry, plan planner.Plan, run restore.Ru
 		}
 	}
 	for _, barrier := range reg.Barriers {
+		// Barriers crossing the frozen closure are out of scope for this
+		// drill; planner construction guarantees no partially-in-scope
+		// barrier reaches verification.
+		if len(plan.ScopeComponents) > 0 {
+			fullyInside := true
+			for _, member := range barrier.Components {
+				if !inScope[member] {
+					fullyInside = false
+					break
+				}
+			}
+			if !fullyInside {
+				continue
+			}
+		}
 		want := ""
 		mismatch := []string{}
 		for _, member := range barrier.Components {
