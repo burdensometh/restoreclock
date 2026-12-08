@@ -13,6 +13,8 @@ type Impact struct {
 	Affected         []string          `json:"affected"`
 	OldCut           string            `json:"old_cut"`
 	NewCut           string            `json:"new_cut"`
+	OldBatchID       string            `json:"old_batch_id"`
+	NewBatchID       string            `json:"new_batch_id"`
 	Direction        string            `json:"direction"`
 	SelectionChanges map[string]string `json:"selection_changes"`
 }
@@ -20,12 +22,12 @@ type Impact struct {
 // ExplainImpact replans after an evidence replacement and reports graph-wide
 // consequences. The caller gets an explicit failure if the replacement makes
 // the product unrecoverable; it is never presented as an empty impact.
-func (b *Builder) ExplainImpact(reg source.Registry, before Plan, afterEvidence map[string]evidence.ComponentEvidence) (Impact, error) {
-	after, err := b.Build(reg, afterEvidence)
+func (b *Builder) ExplainImpact(reg source.Registry, before Plan, afterEvidence map[string]evidence.ComponentEvidence, afterBatchID string) (Impact, error) {
+	after, err := b.BuildWithBatch(reg, afterEvidence, afterBatchID)
 	if err != nil {
 		return Impact{}, err
 	}
-	impact := Impact{OldCut: before.Cut.Format("2006-01-02T15:04:05.999999999Z07:00"), NewCut: after.Cut.Format("2006-01-02T15:04:05.999999999Z07:00"), SelectionChanges: map[string]string{}}
+	impact := Impact{OldCut: before.Cut.Format("2006-01-02T15:04:05.999999999Z07:00"), NewCut: after.Cut.Format("2006-01-02T15:04:05.999999999Z07:00"), OldBatchID: before.EvidenceBatchID, NewBatchID: after.EvidenceBatchID, SelectionChanges: map[string]string{}}
 	if after.Cut.Before(before.Cut) {
 		impact.Direction = "REGRESSED"
 	} else if after.Cut.After(before.Cut) {

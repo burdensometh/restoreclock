@@ -25,6 +25,7 @@ func (h *HTTP) Handler() http.Handler {
 	mux.HandleFunc("/healthz", h.health)
 	mux.HandleFunc("/v1/registry", h.registry)
 	mux.HandleFunc("/v1/evidence", h.evidence)
+	mux.HandleFunc("/v1/evidence/batches", h.evidenceBatch)
 	mux.HandleFunc("/v1/plans", h.plans)
 	mux.HandleFunc("/v1/plans/", h.plan)
 	mux.HandleFunc("/v1/runs", h.runs)
@@ -96,6 +97,40 @@ func (h *HTTP) evidence(w http.ResponseWriter, r *http.Request) {
 		err = h.O.Evidence.Put(req.Expected, req.Evidence)
 	}
 	respond(w, map[string]any{"receipt": receipt, "reused": reused}, err)
+}
+
+func (h *HTTP) evidenceBatch(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		method(w)
+		return
+	}
+	key := r.Header.Get("Idempotency-Key")
+	if key == "" {
+		problem(w, 400, "idempotency_key", "Idempotency-Key is required")
+		return
+	}
+	var req struct {
+		RegistryGeneration uint64                       `json:"registry_generation"`
+		Components         []evidence.ComponentEvidence `json:"components"`
+		CollectedAt        time.Time                    `json:"collected_at"`
+	}
+	if !h.decode(w, r, &req) {
+		return
+	}
+	if req.RegistryGeneration == 0 || len(req.Components) == 0 {
+		problem(w, 400, "request", "registry_generation and components are required")
+		return
+	}
+	batch, reused, err := h.O.Evidence.CommitBatch(evidence.BatchRequest{Key: key, RegistryGeneration: req.RegistryGeneration, Components: req.Components, CollectedAt: req.CollectedAt})
+	if err != nil {
+		respond(w, nil, err)
+		return
+	}
+	if reused {
+		writeJSON(w, 200, map[string]any{"batch": batch, "reused": true})
+		return
+	}
+	writeJSON(w, 201, map[string]any{"batch": batch, "reused": false})
 }
 
 func (h *HTTP) plans(w http.ResponseWriter, r *http.Request) {
@@ -186,7 +221,7 @@ func respond(w http.ResponseWriter, v any, err error) {
 	switch {
 	case errors.As(err, &noCut):
 		writeJSON(w, 422, map[string]any{"error": "no_common_cut", "reasons": noCut.Reasons})
-	case errors.Is(err, ErrIdempotencyConflict), errors.Is(err, source.ErrGenerationConflict), errors.Is(err, evidence.ErrRevisionConflict):
+	case errors.Is(err, ErrIdempotencyConflict), errors.Is(err, source.ErrGenerationConflict), errors.Is(err, evidence.ErrRevisionConflict), errors.Is(err, evidence.ErrBatchConflict), errors.Is(err, evidence.ErrBatchGeneration):
 		problem(w, 409, "conflict", err.Error())
 	default:
 		problem(w, 400, "request_failed", err.Error())

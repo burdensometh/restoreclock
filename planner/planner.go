@@ -28,6 +28,15 @@ func New(clock Clock) *Builder {
 // satisfying all transaction barriers. It records rejected later boundaries
 // so an operator can explain why the cut moved backwards.
 func (b *Builder) Build(reg source.Registry, all map[string]evidence.ComponentEvidence) (Plan, error) {
+	return b.BuildWithBatch(reg, all, "")
+}
+
+// BuildWithBatch is Build plus the identity of the evidence batch the caller
+// observed. Plan identity includes that batch, so a plan built from a mixed or
+// stale view can never masquerade as one built from the current batch. An
+// empty batch ID is used for legacy per-component publication; the concrete
+// evidence set identity is recorded either way.
+func (b *Builder) BuildWithBatch(reg source.Registry, all map[string]evidence.ComponentEvidence, batchID string) (Plan, error) {
 	if err := reg.Validate(); err != nil {
 		return Plan{}, err
 	}
@@ -105,7 +114,9 @@ func (b *Builder) Build(reg source.Registry, all map[string]evidence.ComponentEv
 			}
 			selections[id] = sel
 		}
-		plan := Plan{RegistryIdentity: registryID, RegistryGeneration: reg.Generation, CreatedAt: b.Clock.Now(), Cut: candidate,
+		plan := Plan{RegistryIdentity: registryID, RegistryGeneration: reg.Generation, EvidenceBatchID: batchID,
+			EvidenceSetID: evidence.IdentitiesSetIdentity(identities),
+			CreatedAt:     b.Clock.Now(), Cut: candidate,
 			Order: append([]string(nil), order...), Selections: selections, EvidenceIdentities: identities, Reasons: compactReasons(reasons)}
 		plan.ID, err = plan.CanonicalID()
 		return plan, err

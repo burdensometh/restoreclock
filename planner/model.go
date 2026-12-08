@@ -14,6 +14,8 @@ type Plan struct {
 	ID                 string                        `json:"id"`
 	RegistryIdentity   string                        `json:"registry_identity"`
 	RegistryGeneration uint64                        `json:"registry_generation"`
+	EvidenceBatchID    string                        `json:"evidence_batch_id"`
+	EvidenceSetID      string                        `json:"evidence_set_id"`
 	CreatedAt          time.Time                     `json:"created_at"`
 	Cut                time.Time                     `json:"cut"`
 	Order              []string                      `json:"order"`

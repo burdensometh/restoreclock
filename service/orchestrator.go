@@ -33,11 +33,18 @@ func (o *Orchestrator) CreatePlan() (planner.Plan, error) {
 	if err != nil {
 		return planner.Plan{}, err
 	}
-	all, err := o.Evidence.LatestAll(reg.ActiveIDs())
+	all, head, hasHead, err := o.Evidence.Snapshot(reg.ActiveIDs())
 	if err != nil {
 		return planner.Plan{}, err
 	}
-	p, err := o.Planner.Build(reg, all)
+	batchID := ""
+	if hasHead {
+		if head.RegistryGeneration != reg.Generation {
+			return planner.Plan{}, fmt.Errorf("evidence batch %s belongs to registry generation %d, current is %d", head.BatchID, head.RegistryGeneration, reg.Generation)
+		}
+		batchID = head.BatchID
+	}
+	p, err := o.Planner.BuildWithBatch(reg, all, batchID)
 	if err != nil {
 		return planner.Plan{}, err
 	}
