@@ -79,6 +79,22 @@ func (o *Orchestrator) ResumeRun(ctx context.Context, runID string) (restore.Run
 	return o.Runs.Resume(ctx, runID, p)
 }
 
+// ReadRun returns component state bound to the run's plan. Strict mode is the
+// verification path. Forensic mode returns only state at or before the plan cut
+// and reports excluded post-cut rows; it is incident-analysis output and must
+// never feed verification/READY decisions.
+func (o *Orchestrator) ReadRun(runID string, mode readback.Mode) (readback.View, error) {
+	run, err := o.Runs.Journal.Load(runID)
+	if err != nil {
+		return readback.View{}, err
+	}
+	p, err := o.Plans.Get(run.PlanID)
+	if err != nil {
+		return readback.View{}, err
+	}
+	return o.Reader.ReadMode(run, p, mode)
+}
+
 func (o *Orchestrator) VerifyRun(ctx context.Context, runID string) (verify.Report, error) {
 	if err := ctx.Err(); err != nil {
 		return verify.Report{}, err

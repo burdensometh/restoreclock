@@ -12,6 +12,7 @@ import (
 
 	"restoreclock/evidence"
 	"restoreclock/planner"
+	"restoreclock/readback"
 	"restoreclock/source"
 )
 
@@ -153,6 +154,21 @@ func (h *HTTP) run(w http.ResponseWriter, r *http.Request) {
 	if len(parts) == 2 && parts[1] == "resume" && r.Method == http.MethodPost {
 		run, err := h.O.ResumeRun(r.Context(), id)
 		respond(w, run, err)
+		return
+	}
+	if len(parts) == 2 && parts[1] == "read" && r.Method == http.MethodGet {
+		mode := readback.Strict
+		switch r.URL.Query().Get("mode") {
+		case "", "strict":
+			mode = readback.Strict
+		case "forensic":
+			mode = readback.Forensic
+		default:
+			problem(w, 400, "mode", "mode must be strict or forensic")
+			return
+		}
+		view, err := h.O.ReadRun(id, mode)
+		respond(w, view, err)
 		return
 	}
 	if len(parts) == 2 && parts[1] == "verify" && r.Method == http.MethodPost {

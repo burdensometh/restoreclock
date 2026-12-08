@@ -32,6 +32,14 @@ func (v *Verifier) Verify(reg source.Registry, plan planner.Plan, run restore.Ru
 	if run.PlanID != plan.ID || view.PlanID != plan.ID {
 		return Report{}, fmt.Errorf("plan identity is not shared by plan, run and readback")
 	}
+	// Forensic readback deliberately omits post-cut rows. It is incident
+	// analysis only and must never satisfy the READY/verification contract.
+	if view.Mode == readback.Forensic {
+		return Report{}, fmt.Errorf("forensic readback cannot be verified; use strict readback")
+	}
+	if view.Mode != "" && view.Mode != readback.Strict {
+		return Report{}, fmt.Errorf("unsupported readback mode %q", view.Mode)
+	}
 	report := Report{RunID: run.ID, PlanID: plan.ID, Cut: plan.Cut, VerifiedAt: v.Clock.Now(), UsableNanos: run.ElapsedNanos, Passed: true}
 	add := func(code string, passed bool, detail string) {
 		report.Checks = append(report.Checks, Check{Code: code, Passed: passed, Detail: detail})
