@@ -24,10 +24,24 @@ func New(clock Clock) *Builder {
 	return &Builder{Clock: clock}
 }
 
+// EvidenceIssue 描述单个组件证据账的存储级故障（如链断裂点）。规划器把
+// 它转成该组件的解释性 Reason，而不是让整个规划进程失败，从而实现
+// “损坏或断链只隔离对应组件”。
+type EvidenceIssue struct {
+	Code   string
+	Detail string
+}
+
 // Build chooses the latest boundary available to every active component and
 // satisfying all transaction barriers. It records rejected later boundaries
 // so an operator can explain why the cut moved backwards.
 func (b *Builder) Build(reg source.Registry, all map[string]evidence.ComponentEvidence) (Plan, error) {
+	return b.BuildWithIssues(reg, all, nil)
+}
+
+// BuildWithIssues 与 Build 相同，但额外接受按组件给出的证据账故障；这些
+// 故障以 reason 形式进入 NoCommonCut，不影响其他组件参与选 cut。
+func (b *Builder) BuildWithIssues(reg source.Registry, all map[string]evidence.ComponentEvidence, issues map[string]EvidenceIssue) (Plan, error) {
 	if err := reg.Validate(); err != nil {
 		return Plan{}, err
 	}
@@ -44,6 +58,14 @@ func (b *Builder) Build(reg source.Registry, all map[string]evidence.ComponentEv
 	candidates := map[int64]time.Time{}
 	identities := map[string]string{}
 	for _, id := range order {
+		if issue, ok := issues[id]; ok {
+			code := issue.Code
+			if code == "" {
+				code = "evidence_chain_broken"
+			}
+			reasons = append(reasons, Reason{Component: id, Code: code, Detail: issue.Detail})
+			continue
+		}
 		e, ok := all[id]
 		if !ok {
 			reasons = append(reasons, Reason{Component: id, Code: "missing_evidence", Detail: "active component has no evidence revision"})

@@ -33,11 +33,16 @@ func (o *Orchestrator) CreatePlan() (planner.Plan, error) {
 	if err != nil {
 		return planner.Plan{}, err
 	}
-	all, err := o.Evidence.LatestAll(reg.ActiveIDs())
+	ids := reg.ActiveIDs()
+	all, broken, err := o.Evidence.LatestAllChecked(ids)
 	if err != nil {
 		return planner.Plan{}, err
 	}
-	p, err := o.Planner.Build(reg, all)
+	issues := make(map[string]planner.EvidenceIssue, len(broken))
+	for id, bp := range broken {
+		issues[id] = planner.EvidenceIssue{Code: "evidence_chain_broken", Detail: bp.Error()}
+	}
+	p, err := o.Planner.BuildWithIssues(reg, all, issues)
 	if err != nil {
 		return planner.Plan{}, err
 	}

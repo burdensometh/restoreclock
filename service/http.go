@@ -25,6 +25,7 @@ func (h *HTTP) Handler() http.Handler {
 	mux.HandleFunc("/healthz", h.health)
 	mux.HandleFunc("/v1/registry", h.registry)
 	mux.HandleFunc("/v1/evidence", h.evidence)
+	mux.HandleFunc("/v1/evidence/", h.evidenceSub)
 	mux.HandleFunc("/v1/plans", h.plans)
 	mux.HandleFunc("/v1/plans/", h.plan)
 	mux.HandleFunc("/v1/runs", h.runs)
@@ -61,10 +62,25 @@ func (h *HTTP) registry(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *HTTP) evidence(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		method(w)
+	switch r.Method {
+	case http.MethodGet:
+		// 谱系总览：按注册表中的活跃组件返回账本检查报告（含首个断点）。
+		reg, err := h.O.Registry.Load()
+		if err != nil {
+			respond(w, nil, err)
+			return
+		}
+		rep, err := h.O.Evidence.Inspect(reg.ActiveIDs())
+		respond(w, rep, err)
 		return
+	case http.MethodPost:
+		h.evidenceAppend(w, r)
+	default:
+		method(w)
 	}
+}
+
+func (h *HTTP) evidenceAppend(w http.ResponseWriter, r *http.Request) {
 	key := r.Header.Get("Idempotency-Key")
 	if key == "" {
 		problem(w, 400, "idempotency_key", "Idempotency-Key is required")
@@ -72,6 +88,9 @@ func (h *HTTP) evidence(w http.ResponseWriter, r *http.Request) {
 	}
 	var req struct {
 		Expected uint64                     `json:"expected"`
+		Reason   string                     `json:"reason,omitempty"`
+		BatchID  string                     `json:"batch_id,omitempty"`
+		Source   string                     `json:"source,omitempty"`
 		Evidence evidence.ComponentEvidence `json:"evidence"`
 	}
 	if !h.decode(w, r, &req) {
@@ -92,10 +111,90 @@ func (h *HTTP) evidence(w http.ResponseWriter, r *http.Request) {
 		respond(w, nil, err)
 		return
 	}
+	var entry *evidence.Entry
 	if !reused {
-		err = h.O.Evidence.Put(req.Expected, req.Evidence)
+		batchID := req.BatchID
+		if batchID == "" {
+			batchID = key
+		}
+		source := req.Source
+		if source == "" {
+			source = "http:POST /v1/evidence"
+		}
+		entry, err = h.O.Evidence.Append(evidence.AppendRequest{
+			ExpectedRevision: req.Expected,
+			Evidence:         req.Evidence,
+			Operation:        evidence.OpReplace,
+			Reason:           req.Reason,
+			BatchID:          batchID,
+			Source:           source,
+			RequestDigest:    receipt.RequestDigest,
+		})
 	}
-	respond(w, map[string]any{"receipt": receipt, "reused": reused}, err)
+	respond(w, map[string]any{"receipt": receipt, "reused": reused, "entry": entry}, err)
+}
+
+// evidenceSub 处理 /v1/evidence/ 下的谱系读路径与维护操作：
+//
+//	GET  /v1/evidence/{component}            单组件谱系报告
+//	GET  /v1/evidence/{component}/ledger     统一谱系节点与首个断点
+//	POST /v1/evidence/{component}/revoke     追加撤销记录
+//	POST /v1/evidence/rebuild                重建全部（或 body.components）latest 索引
+func (h *HTTP) evidenceSub(w http.ResponseWriter, r *http.Request) {
+	rest := strings.Trim(strings.TrimPrefix(r.URL.Path, "/v1/evidence/"), "/")
+	if rest == "" {
+		h.evidence(w, r)
+		return
+	}
+	parts := strings.Split(rest, "/")
+	if len(parts) == 1 && parts[0] == "rebuild" && r.Method == http.MethodPost {
+		var body struct {
+			Components []string `json:"components"`
+		}
+		maxBody := h.MaxBody
+		if maxBody <= 0 {
+			maxBody = 4 << 20
+		}
+		dec := json.NewDecoder(io.LimitReader(r.Body, maxBody))
+		if err := dec.Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+			problem(w, 400, "json", err.Error())
+			return
+		}
+		rep, err := h.O.Evidence.RebuildIndex(body.Components...)
+		respond(w, rep, err)
+		return
+	}
+	if len(parts) == 1 && r.Method == http.MethodGet {
+		rep, err := h.O.Evidence.Inspect([]string{parts[0]})
+		if err != nil {
+			respond(w, nil, err)
+			return
+		}
+		respond(w, rep.Components[0], nil)
+		return
+	}
+	if len(parts) == 2 && parts[1] == "ledger" && r.Method == http.MethodGet {
+		rep, err := h.O.Evidence.Inspect([]string{parts[0]})
+		if err != nil {
+			respond(w, nil, err)
+			return
+		}
+		respond(w, rep.Components[0], nil)
+		return
+	}
+	if len(parts) == 2 && parts[1] == "revoke" && r.Method == http.MethodPost {
+		var req struct {
+			Expected uint64 `json:"expected"`
+			Reason   string `json:"reason"`
+		}
+		if !h.decode(w, r, &req) {
+			return
+		}
+		e, err := h.O.Evidence.Revoke(parts[0], req.Expected, req.Reason)
+		respond(w, e, err)
+		return
+	}
+	method(w)
 }
 
 func (h *HTTP) plans(w http.ResponseWriter, r *http.Request) {
