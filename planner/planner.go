@@ -40,9 +40,8 @@ func (b *Builder) Build(reg source.Registry, all map[string]evidence.ComponentEv
 		return Plan{}, err
 	}
 	reasons := []Reason{}
-	sets := map[string]map[int64]time.Time{}
-	candidates := map[int64]time.Time{}
 	identities := map[string]string{}
+	eligible := []string{}
 	for _, id := range order {
 		e, ok := all[id]
 		if !ok {
@@ -66,51 +65,51 @@ func (b *Builder) Build(reg source.Registry, all map[string]evidence.ComponentEv
 			return Plan{}, err
 		}
 		identities[id] = identity
-		sets[id] = map[int64]time.Time{}
-		for _, t := range e.CoverageTimes() {
-			n := t.UTC().UnixNano()
-			sets[id][n] = t.UTC()
-			candidates[n] = t.UTC()
-		}
+		eligible = append(eligible, id)
 	}
-	if len(sets) != len(order) {
+	if len(eligible) != len(order) {
 		return Plan{}, &NoCommonCut{Reasons: reasons}
 	}
-	times := make([]time.Time, 0, len(candidates))
-	for _, t := range candidates {
-		times = append(times, t)
-	}
-	sort.Slice(times, func(i, j int) bool { return times[i].After(times[j]) })
-	for _, candidate := range times {
-		available := true
-		for _, id := range order {
-			if _, ok := sets[id][candidate.UnixNano()]; !ok {
-				available = false
-				reasons = append(reasons, Reason{Component: id, Candidate: candidate, Code: "boundary_not_shared", Detail: "component cannot stop exactly at this evidence boundary"})
-				break
-			}
+	// The common-cut sweep is a bounded-memory interval cursor: one positional
+	// cursor per component walks its snapshot/segment boundaries in descending
+	// order. No union pool, coverage maps or full evidence copies are built
+	// here, and the cursor is freshly constructed for this evidence revision,
+	// so a later revision can never reuse stale positions.
+	cursor := newCutCursor(order, all)
+	var candidate time.Time
+	found := false
+	for {
+		cand, ok := cursor.Next()
+		if !ok {
+			break
 		}
-		if !available {
+		if !cand.Shared {
+			reasons = append(reasons, Reason{Component: cand.Missing, Candidate: cand.Time, Code: "boundary_not_shared", Detail: "component cannot stop exactly at this evidence boundary"})
 			continue
 		}
-		if reason, ok := barrierFailure(reg, all, candidate); ok {
+		if reason, bad := barrierFailure(reg, all, cand.Time); bad {
 			reasons = append(reasons, reason)
 			continue
 		}
-		selections := map[string]evidence.Selection{}
-		for _, id := range order {
-			sel, err := all[id].SelectThrough(candidate)
-			if err != nil {
-				return Plan{}, fmt.Errorf("select %s: %w", id, err)
-			}
-			selections[id] = sel
-		}
-		plan := Plan{RegistryIdentity: registryID, RegistryGeneration: reg.Generation, CreatedAt: b.Clock.Now(), Cut: candidate,
-			Order: append([]string(nil), order...), Selections: selections, EvidenceIdentities: identities, Reasons: compactReasons(reasons)}
-		plan.ID, err = plan.CanonicalID()
-		return plan, err
+		candidate = cand.Time
+		found = true
+		break
 	}
-	return Plan{}, &NoCommonCut{Reasons: compactReasons(reasons)}
+	if !found {
+		return Plan{}, &NoCommonCut{Reasons: compactReasons(reasons)}
+	}
+	selections := map[string]evidence.Selection{}
+	for _, id := range order {
+		sel, err := all[id].SelectThrough(candidate)
+		if err != nil {
+			return Plan{}, fmt.Errorf("select %s: %w", id, err)
+		}
+		selections[id] = sel
+	}
+	plan := Plan{RegistryIdentity: registryID, RegistryGeneration: reg.Generation, CreatedAt: b.Clock.Now(), Cut: candidate,
+		Order: append([]string(nil), order...), Selections: selections, EvidenceIdentities: identities, Reasons: compactReasons(reasons)}
+	plan.ID, err = plan.CanonicalID()
+	return plan, err
 }
 
 func barrierFailure(reg source.Registry, all map[string]evidence.ComponentEvidence, cut time.Time) (Reason, bool) {
@@ -131,7 +130,16 @@ func barrierFailure(reg source.Registry, all map[string]evidence.ComponentEviden
 				}
 			}
 		}
-		for tx, members := range byTx {
+		// Iterate transactions in a fixed order so the reported incomplete
+		// barrier reason (and therefore the plan identity) does not depend on
+		// Go map iteration order when several transactions are incomplete.
+		txs := make([]string, 0, len(byTx))
+		for tx := range byTx {
+			txs = append(txs, tx)
+		}
+		sort.Strings(txs)
+		for _, tx := range txs {
+			members := byTx[tx]
 			if len(members) != len(barrier.Components) {
 				return Reason{Candidate: cut, Code: "incomplete_barrier", Detail: fmt.Sprintf("barrier %s transaction %s has %d/%d members by %s", barrier.ID, tx, len(members), len(barrier.Components), atByTx[tx].Format(time.RFC3339Nano))}, true
 			}
