@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"restoreclock/evidence"
 	"restoreclock/planner"
 )
 
@@ -23,6 +24,12 @@ type Engine struct {
 	Faults  Injector
 	Clock   Clock
 }
+
+// componentMaterializer emits the deterministic state stream for one
+// component. A plain run materializes from the frozen snapshot and selected
+// segments; an extension run materializes from the verified base output plus
+// only the segments after the base cut.
+type componentMaterializer func(selection evidence.Selection) ([]byte, int, error)
 
 func New(j *Journal, faults Injector, clock Clock) *Engine {
 	if faults == nil {
@@ -43,7 +50,9 @@ func (e *Engine) Start(ctx context.Context, runID string, plan planner.Plan) (Ru
 	if err != nil {
 		return Run{}, err
 	}
-	return e.execute(ctx, run, plan)
+	return e.execute(ctx, run, plan, func(sel evidence.Selection) ([]byte, int, error) {
+		return materialize(sel)
+	})
 }
 
 func (e *Engine) Resume(ctx context.Context, runID string, plan planner.Plan) (Run, error) {
@@ -54,13 +63,82 @@ func (e *Engine) Resume(ctx context.Context, runID string, plan planner.Plan) (R
 	if run.PlanID != plan.ID {
 		return run, fmt.Errorf("run belongs to plan %s, not %s", run.PlanID, plan.ID)
 	}
+	if run.BaseRunID != "" {
+		return run, errors.New("extension run must be resumed with ResumeExtension")
+	}
 	if run.Status == Verified {
 		return run, nil
 	}
-	return e.execute(ctx, run, plan)
+	return e.execute(ctx, run, plan, func(sel evidence.Selection) ([]byte, int, error) {
+		return materialize(sel)
+	})
 }
 
-func (e *Engine) execute(ctx context.Context, run Run, plan planner.Plan) (result Run, err error) {
+// Extend advances a previously verified base run to the later cut described by
+// nextPlan. Every component consumes only the continuous log segments after
+// the base cut. Preflight runs before the extension run is created, so a
+// rejection (missing log, changed source or barriers, altered base output)
+// leaves the base run and its output untouched.
+func (e *Engine) Extend(ctx context.Context, runID string, basePlan, nextPlan planner.Plan, baseRunRecord Run) (Run, error) {
+	if runID == "" || nextPlan.ID == "" {
+		return Run{}, errors.New("run id and plan are required")
+	}
+	tails, err := ExtendPreflight(basePlan, nextPlan, baseRunRecord)
+	if err != nil {
+		return Run{}, err
+	}
+	run, err := e.Journal.CreateExtension(runID, nextPlan.ID, baseRunRecord.ID, e.Clock.Now())
+	if err != nil {
+		return Run{}, err
+	}
+	return e.execute(ctx, run, nextPlan, extensionMaterializer(baseRunRecord, basePlan, tails))
+}
+
+// ResumeExtension retries an extension run after a process loss. It re-runs
+// preflight against the still-on-disk base output, so retrying can never
+// publish against changed inputs; already committed components are skipped by
+// execute, which keeps records from being replayed twice.
+func (e *Engine) ResumeExtension(ctx context.Context, runID string, basePlan, nextPlan planner.Plan) (Run, error) {
+	run, err := e.Journal.Load(runID)
+	if err != nil {
+		return Run{}, err
+	}
+	if run.BaseRunID == "" {
+		return run, errors.New("run is not an extension run")
+	}
+	if run.PlanID != nextPlan.ID {
+		return run, fmt.Errorf("run belongs to plan %s, not %s", run.PlanID, nextPlan.ID)
+	}
+	if run.Status == Verified {
+		return run, nil
+	}
+	baseRunRecord, err := e.Journal.Load(run.BaseRunID)
+	if err != nil {
+		return Run{}, err
+	}
+	tails, err := ExtendPreflight(basePlan, nextPlan, baseRunRecord)
+	if err != nil {
+		return Run{}, err
+	}
+	return e.execute(ctx, run, nextPlan, extensionMaterializer(baseRunRecord, basePlan, tails))
+}
+
+func extensionMaterializer(baseRunRecord Run, basePlan planner.Plan, tails map[string][]evidence.Segment) componentMaterializer {
+	return func(sel evidence.Selection) ([]byte, int, error) {
+		baseSel, ok := basePlan.Selections[sel.ComponentID]
+		if !ok {
+			return nil, 0, fmt.Errorf("base plan lacks selection for %s", sel.ComponentID)
+		}
+		progress, ok := baseRunRecord.Progress[sel.ComponentID]
+		if !ok {
+			return nil, 0, fmt.Errorf("base run has no committed output for %s", sel.ComponentID)
+		}
+		basePath := filepath.Join(baseRunRecord.Root, "components", sel.ComponentID+".ndjson")
+		return materializeExtension(basePath, progress.Digest, baseSel.LastSeq, tails[sel.ComponentID])
+	}
+}
+
+func (e *Engine) execute(ctx context.Context, run Run, plan planner.Plan, materializeComponent componentMaterializer) (result Run, err error) {
 	attemptStart := time.Now()
 	run.Status = Running
 	run.Failure = ""
@@ -105,7 +183,7 @@ func (e *Engine) execute(ctx context.Context, run Run, plan planner.Plan) (resul
 		}
 		var data []byte
 		var rows int
-		data, rows, err = materialize(selection)
+		data, rows, err = materializeComponent(selection)
 		if err != nil {
 			return run, fmt.Errorf("replay %s: %w", component, err)
 		}

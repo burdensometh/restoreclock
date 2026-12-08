@@ -1,12 +1,29 @@
 package readback
 
-import "sort"
+import (
+	"sort"
+	"time"
+)
 
 type Difference struct {
 	Kind   string `json:"kind"`
 	Key    string `json:"key"`
 	Before any    `json:"before,omitempty"`
 	After  any    `json:"after,omitempty"`
+}
+
+// ChangeReport summarizes an incremental extension against its verified base
+// run. It carries the semantic differences plus the per-component sequence
+// high-water marks, so an on-call reviewer can see how far each component
+// advanced without replaying any bytes.
+type ChangeReport struct {
+	BaseRunID        string            `json:"base_run_id"`
+	BaseCut          time.Time         `json:"base_cut"`
+	LaterRunID       string            `json:"later_run_id"`
+	LaterCut         time.Time         `json:"later_cut"`
+	Differences      []Difference      `json:"differences"`
+	BaseMaxSequence  map[string]uint64 `json:"base_max_sequence"`
+	LaterMaxSequence map[string]uint64 `json:"later_max_sequence"`
 }
 
 // Compare supports drill-to-drill review without trusting component output
@@ -36,6 +53,7 @@ func Compare(a, b View) []Difference {
 	}
 	return out
 }
+
 func value[T any](v T, ok bool) any {
 	if !ok {
 		return nil

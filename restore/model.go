@@ -26,6 +26,7 @@ type ComponentProgress struct {
 type Run struct {
 	ID             string                       `json:"id"`
 	PlanID         string                       `json:"plan_id"`
+	BaseRunID      string                       `json:"base_run_id,omitempty"`
 	Root           string                       `json:"root"`
 	Status         Status                       `json:"status"`
 	StartedAt      time.Time                    `json:"started_at"`

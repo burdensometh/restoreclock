@@ -28,6 +28,26 @@ func (j *Journal) Create(runID, planID string, now time.Time) (Run, error) {
 	return r, j.saveUnlocked(r)
 }
 
+// CreateExtension records a run that advances a previously verified base run.
+// The base run is never modified: the extension gets its own run directory and
+// journal entry, so a failed extension leaves the old result intact.
+func (j *Journal) CreateExtension(runID, planID, baseRunID string, now time.Time) (Run, error) {
+	if baseRunID == "" {
+		return Run{}, errors.New("extension run requires a base run")
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	path := j.path(runID)
+	if _, err := os.Stat(path); err == nil {
+		return Run{}, fmt.Errorf("run %s already exists", runID)
+	}
+	if _, err := j.loadUnlocked(baseRunID); err != nil {
+		return Run{}, fmt.Errorf("base run %s: %w", baseRunID, err)
+	}
+	r := Run{ID: runID, PlanID: planID, BaseRunID: baseRunID, Root: filepath.Join(j.root, runID), Status: Pending, StartedAt: now, UpdatedAt: now, Progress: map[string]ComponentProgress{}}
+	return r, j.saveUnlocked(r)
+}
+
 func (j *Journal) Load(runID string) (Run, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
@@ -43,6 +63,9 @@ func (j *Journal) Update(run Run) error {
 	}
 	if current.PlanID != run.PlanID {
 		return errors.New("run plan identity cannot change")
+	}
+	if current.BaseRunID != run.BaseRunID {
+		return errors.New("run base identity cannot change")
 	}
 	for id, p := range current.Progress {
 		if next, ok := run.Progress[id]; !ok || next.Digest != p.Digest {

@@ -12,6 +12,7 @@ import (
 
 	"restoreclock/evidence"
 	"restoreclock/planner"
+	"restoreclock/restore"
 	"restoreclock/source"
 )
 
@@ -155,6 +156,33 @@ func (h *HTTP) run(w http.ResponseWriter, r *http.Request) {
 		respond(w, run, err)
 		return
 	}
+	if len(parts) == 2 && parts[1] == "extend" && r.Method == http.MethodPost {
+		key := r.Header.Get("Idempotency-Key")
+		if key == "" {
+			problem(w, 400, "idempotency_key", "Idempotency-Key is required")
+			return
+		}
+		body, err := CanonicalRequest(struct {
+			BaseRunID string `json:"base_run_id"`
+		}{BaseRunID: id})
+		if err != nil {
+			problem(w, 400, "request", err.Error())
+			return
+		}
+		run, err := h.O.ExtendRun(r.Context(), id, key, body)
+		respond(w, run, err)
+		return
+	}
+	if len(parts) == 2 && parts[1] == "changes" && r.Method == http.MethodGet {
+		base := r.URL.Query().Get("base")
+		if base == "" {
+			problem(w, 400, "base_run_id", "base query parameter is required")
+			return
+		}
+		report, err := h.O.CompareRuns(base, id)
+		respond(w, report, err)
+		return
+	}
 	if len(parts) == 2 && parts[1] == "verify" && r.Method == http.MethodPost {
 		report, err := h.O.VerifyRun(r.Context(), id)
 		respond(w, report, err)
@@ -186,7 +214,7 @@ func respond(w http.ResponseWriter, v any, err error) {
 	switch {
 	case errors.As(err, &noCut):
 		writeJSON(w, 422, map[string]any{"error": "no_common_cut", "reasons": noCut.Reasons})
-	case errors.Is(err, ErrIdempotencyConflict), errors.Is(err, source.ErrGenerationConflict), errors.Is(err, evidence.ErrRevisionConflict):
+	case errors.Is(err, ErrIdempotencyConflict), errors.Is(err, source.ErrGenerationConflict), errors.Is(err, evidence.ErrRevisionConflict), errors.Is(err, restore.ErrExtensionRejected):
 		problem(w, 409, "conflict", err.Error())
 	default:
 		problem(w, 400, "request_failed", err.Error())
