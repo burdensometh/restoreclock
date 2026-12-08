@@ -12,6 +12,7 @@ import (
 
 	"restoreclock/evidence"
 	"restoreclock/planner"
+	"restoreclock/restore"
 	"restoreclock/source"
 )
 
@@ -186,7 +187,7 @@ func respond(w http.ResponseWriter, v any, err error) {
 	switch {
 	case errors.As(err, &noCut):
 		writeJSON(w, 422, map[string]any{"error": "no_common_cut", "reasons": noCut.Reasons})
-	case errors.Is(err, ErrIdempotencyConflict), errors.Is(err, source.ErrGenerationConflict), errors.Is(err, evidence.ErrRevisionConflict):
+	case errors.Is(err, ErrIdempotencyConflict), errors.Is(err, source.ErrGenerationConflict), errors.Is(err, evidence.ErrRevisionConflict), errors.Is(err, restore.ErrAttemptInFlight):
 		problem(w, 409, "conflict", err.Error())
 	default:
 		problem(w, 400, "request_failed", err.Error())

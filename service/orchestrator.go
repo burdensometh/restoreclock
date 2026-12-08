@@ -87,6 +87,18 @@ func (o *Orchestrator) VerifyRun(ctx context.Context, runID string) (verify.Repo
 	if err != nil {
 		return verify.Report{}, err
 	}
+	// A verified run is terminal and its frozen measurements are authoritative.
+	// Never re-time one: the stored report is the audit record.
+	if run.Status == restore.Verified {
+		if run.VerificationID == "" {
+			return verify.Report{}, fmt.Errorf("verified run %s has no report identity", runID)
+		}
+		report, err := o.Reports.Get(runID, run.VerificationID)
+		if err != nil {
+			return verify.Report{}, fmt.Errorf("verified run %s report is unavailable: %w", runID, err)
+		}
+		return report, nil
+	}
 	p, err := o.Plans.Get(run.PlanID)
 	if err != nil {
 		return verify.Report{}, err
@@ -103,11 +115,29 @@ func (o *Orchestrator) VerifyRun(ctx context.Context, runID string) (verify.Repo
 	if err != nil {
 		return verify.Report{}, err
 	}
+	if report.Passed {
+		// Freeze the usable instant before recording that verification passed.
+		// FreezeUsable computes the measured RUNNING total once; the report
+		// quotes that frozen value from here on, so repeated queries cannot drift.
+		_, nanos, err := o.Runs.FreezeUsable(runID)
+		if err != nil {
+			return verify.Report{}, err
+		}
+		report.UsableNanos = nanos
+	}
 	if err = o.Reports.Put(report); err != nil {
 		return verify.Report{}, err
 	}
 	if report.Passed {
 		if _, err = o.Runs.MarkVerified(runID, report.ID); err != nil {
+			// A concurrent verification may have committed first. The frozen
+			// usable instant is already authoritative, so return that stored
+			// report rather than surface a conflict over report identity.
+			if current, loadErr := o.Runs.Journal.Load(runID); loadErr == nil && current.Status == restore.Verified && current.VerificationID != "" {
+				if stored, getErr := o.Reports.Get(runID, current.VerificationID); getErr == nil {
+					return stored, nil
+				}
+			}
 			return verify.Report{}, err
 		}
 	}

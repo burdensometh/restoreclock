@@ -32,7 +32,7 @@ func (v *Verifier) Verify(reg source.Registry, plan planner.Plan, run restore.Ru
 	if run.PlanID != plan.ID || view.PlanID != plan.ID {
 		return Report{}, fmt.Errorf("plan identity is not shared by plan, run and readback")
 	}
-	report := Report{RunID: run.ID, PlanID: plan.ID, Cut: plan.Cut, VerifiedAt: v.Clock.Now(), UsableNanos: run.ElapsedNanos, Passed: true}
+	report := Report{RunID: run.ID, PlanID: plan.ID, Cut: plan.Cut, VerifiedAt: v.Clock.Now(), UsableNanos: run.MeasuredNanos(), Passed: true}
 	add := func(code string, passed bool, detail string) {
 		report.Checks = append(report.Checks, Check{Code: code, Passed: passed, Detail: detail})
 		if !passed {

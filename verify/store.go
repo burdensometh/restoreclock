@@ -9,6 +9,24 @@ import (
 
 type Store struct{ Root string }
 
+// Get reads a previously stored report by run and report identity. It returns
+// os.ErrNotExist when the report is absent so callers can fall back to a fresh
+// verification.
+func (s Store) Get(runID, reportID string) (Report, error) {
+	if reportID == "" {
+		return Report{}, fmt.Errorf("report id is empty")
+	}
+	b, err := os.ReadFile(filepath.Join(s.Root, runID, reportID+".json"))
+	if err != nil {
+		return Report{}, err
+	}
+	var r Report
+	if err := json.Unmarshal(b, &r); err != nil {
+		return Report{}, err
+	}
+	return r, nil
+}
+
 func (s Store) Put(r Report) error {
 	if r.ID == "" {
 		return fmt.Errorf("report id is empty")
