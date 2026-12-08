@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"sync"
 	"time"
 )
@@ -24,8 +25,33 @@ func (j *Journal) Create(runID, planID string, now time.Time) (Run, error) {
 	if _, err := os.Stat(path); err == nil {
 		return Run{}, fmt.Errorf("run %s already exists", runID)
 	}
-	r := Run{ID: runID, PlanID: planID, Root: filepath.Join(j.root, runID), Status: Pending, StartedAt: now, UpdatedAt: now, Progress: map[string]ComponentProgress{}}
+	r := Run{ID: runID, PlanID: planID, Root: filepath.Join(j.root, runID), Status: Pending, StartedAt: now, UpdatedAt: now, Progress: map[string]ComponentProgress{}, Verification: Verification{State: VerificationUnverified}}
 	return r, j.saveUnlocked(r)
+}
+
+// List returns the IDs of all runs whose journal directory contains run.json,
+// sorted for deterministic startup recovery sweeps.
+func (j *Journal) List() ([]string, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	entries, err := os.ReadDir(j.root)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	ids := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(j.root, entry.Name(), "run.json")); err == nil {
+			ids = append(ids, entry.Name())
+		}
+	}
+	sort.Strings(ids)
+	return ids, nil
 }
 
 func (j *Journal) Load(runID string) (Run, error) {
@@ -65,6 +91,11 @@ func (j *Journal) loadUnlocked(id string) (Run, error) {
 	}
 	if r.Progress == nil {
 		r.Progress = map[string]ComponentProgress{}
+	}
+	// Runs written before the verification contract existed have no
+	// verification block; expose the explicit never-verified state.
+	if r.Verification.State == "" {
+		r.Verification.State = VerificationUnverified
 	}
 	return r, nil
 }

@@ -39,7 +39,7 @@ func (v *Verifier) Verify(reg source.Registry, plan planner.Plan, run restore.Ru
 			report.Passed = false
 		}
 	}
-	if run.Status != restore.Restored && run.Status != restore.Verified {
+	if run.Status != restore.Restored && run.Status != restore.Verified && run.Status != restore.Ready {
 		add("run_state", false, "run has not completed isolated restore")
 	} else {
 		add("run_state", true, "all planned components committed")
@@ -146,6 +146,7 @@ func (v *Verifier) Verify(reg source.Registry, plan planner.Plan, run restore.Ru
 			}
 		}
 	}
+	report.ViewDigest = FingerprintView(view)
 	report.ID = ""
 	b, err := json.Marshal(report)
 	if err != nil {

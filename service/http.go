@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -117,24 +118,28 @@ func (h *HTTP) plan(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *HTTP) runs(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
+	switch r.Method {
+	case http.MethodPost:
+		key := r.Header.Get("Idempotency-Key")
+		if key == "" {
+			problem(w, 400, "idempotency_key", "Idempotency-Key is required")
+			return
+		}
+		var req struct {
+			PlanID string `json:"plan_id"`
+		}
+		if !h.decode(w, r, &req) {
+			return
+		}
+		body, _ := CanonicalRequest(req)
+		run, err := h.O.StartRun(r.Context(), req.PlanID, key, body)
+		respond(w, run, err)
+	case http.MethodGet:
+		runs, err := h.O.ListRuns()
+		respond(w, map[string]any{"runs": runs}, err)
+	default:
 		method(w)
-		return
 	}
-	key := r.Header.Get("Idempotency-Key")
-	if key == "" {
-		problem(w, 400, "idempotency_key", "Idempotency-Key is required")
-		return
-	}
-	var req struct {
-		PlanID string `json:"plan_id"`
-	}
-	if !h.decode(w, r, &req) {
-		return
-	}
-	body, _ := CanonicalRequest(req)
-	run, err := h.O.StartRun(r.Context(), req.PlanID, key, body)
-	respond(w, run, err)
 }
 
 func (h *HTTP) run(w http.ResponseWriter, r *http.Request) {
@@ -145,8 +150,12 @@ func (h *HTTP) run(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := parts[0]
-	if len(parts) == 1 && r.Method == http.MethodGet {
-		run, err := h.O.Runs.Journal.Load(id)
+	if len(parts) == 1 {
+		if r.Method != http.MethodGet {
+			method(w)
+			return
+		}
+		run, err := h.O.GetRun(r.Context(), id)
 		respond(w, run, err)
 		return
 	}
@@ -155,9 +164,23 @@ func (h *HTTP) run(w http.ResponseWriter, r *http.Request) {
 		respond(w, run, err)
 		return
 	}
-	if len(parts) == 2 && parts[1] == "verify" && r.Method == http.MethodPost {
-		report, err := h.O.VerifyRun(r.Context(), id)
-		respond(w, report, err)
+	if len(parts) == 2 && parts[1] == "verify" {
+		switch r.Method {
+		case http.MethodPost:
+			report, err := h.O.VerifyRun(r.Context(), id)
+			respond(w, report, err)
+		case http.MethodGet:
+			contract, err := h.O.VerifyContract(r.Context(), id)
+			respond(w, contract, err)
+		default:
+			method(w)
+		}
+		return
+	}
+	// Alias for the verification attempt history/contract.
+	if len(parts) == 2 && parts[1] == "verifications" && r.Method == http.MethodGet {
+		contract, err := h.O.VerifyContract(r.Context(), id)
+		respond(w, contract, err)
 		return
 	}
 	method(w)
@@ -186,6 +209,8 @@ func respond(w http.ResponseWriter, v any, err error) {
 	switch {
 	case errors.As(err, &noCut):
 		writeJSON(w, 422, map[string]any{"error": "no_common_cut", "reasons": noCut.Reasons})
+	case errors.Is(err, os.ErrNotExist):
+		problem(w, 404, "not_found", err.Error())
 	case errors.Is(err, ErrIdempotencyConflict), errors.Is(err, source.ErrGenerationConflict), errors.Is(err, evidence.ErrRevisionConflict):
 		problem(w, 409, "conflict", err.Error())
 	default:

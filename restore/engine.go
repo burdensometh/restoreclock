@@ -54,7 +54,7 @@ func (e *Engine) Resume(ctx context.Context, runID string, plan planner.Plan) (R
 	if run.PlanID != plan.ID {
 		return run, fmt.Errorf("run belongs to plan %s, not %s", run.PlanID, plan.ID)
 	}
-	if run.Status == Verified {
+	if run.Status == Verified || run.Status == Ready {
 		return run, nil
 	}
 	return e.execute(ctx, run, plan)
@@ -174,7 +174,7 @@ func (e *Engine) MarkVerified(runID, verificationID string) (Run, error) {
 	if err != nil {
 		return Run{}, err
 	}
-	if run.Status != Restored && run.Status != Verified {
+	if run.Status != Restored && run.Status != Verified && run.Status != Ready {
 		return run, fmt.Errorf("run status %s cannot be verified", run.Status)
 	}
 	if run.VerificationID != "" && run.VerificationID != verificationID {
@@ -182,6 +182,67 @@ func (e *Engine) MarkVerified(runID, verificationID string) (Run, error) {
 	}
 	run.Status = Verified
 	run.VerificationID = verificationID
+	run.Verification = Verification{
+		State:           VerificationPassed,
+		Ready:           true,
+		Passed:          true,
+		AttemptCount:    maxInt(run.Verification.AttemptCount, 1),
+		LatestReportID:  verificationID,
+		LatestAttemptID: run.Verification.LatestAttemptID,
+		ViewDigest:      run.Verification.ViewDigest,
+		VerifiedAt:      e.Clock.Now(),
+	}
 	run.UpdatedAt = e.Clock.Now()
 	return run, e.Journal.Update(run)
+}
+
+// ApplyVerification projects the latest attempt-ledger conclusion onto the
+// run state contract. It is the single transition point into READY and is
+// idempotent: applying the same projection again performs no journal write.
+//
+// Invariant enforced here: a failed (or absent) conclusion can never produce
+// READY. A latest-passed conclusion moves a completed restore
+// (RESTORED/READY/VERIFIED) to READY; a latest-failed conclusion moves it
+// back to RESTORED. Runs whose restore never completed (PENDING/RUNNING/
+// FAILED) keep their restore lifecycle status; only the verification block
+// is projected.
+func (e *Engine) ApplyVerification(runID string, v Verification) (Run, error) {
+	run, err := e.Journal.Load(runID)
+	if err != nil {
+		return Run{}, err
+	}
+	if v.State == "" {
+		v.State = VerificationUnverified
+	}
+	// The ready flag is derived, never trusted from the caller.
+	v.Passed = v.State == VerificationPassed
+	v.Ready = v.Passed
+	desiredStatus := run.Status
+	switch run.Status {
+	case Restored, Ready, Verified:
+		if v.Ready {
+			desiredStatus = Ready
+		} else {
+			desiredStatus = Restored
+		}
+	}
+	if run.Verification == v && run.Status == desiredStatus && run.VerificationID == v.LatestReportID {
+		return run, nil
+	}
+	run.Status = desiredStatus
+	run.Verification = v
+	// Keep the legacy pointer coherent with the latest conclusion report.
+	run.VerificationID = v.LatestReportID
+	run.UpdatedAt = e.Clock.Now()
+	if err := e.Journal.Update(run); err != nil {
+		return run, err
+	}
+	return run, nil
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
 }
