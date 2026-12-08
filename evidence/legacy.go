@@ -36,6 +36,44 @@ func EncodeLegacyV1(e ComponentEvidence) ([]byte, error) {
 	return append(b, '\n'), err
 }
 
+// LegacyFormat reports whether any part of the evidence still carries
+// v1-declared boundaries. A v1 record declared only a final sequence and
+// time without the real segment boundaries behind them, so the planner must
+// not treat that coverage as selectable; the migrate package re-scans the
+// original entries to replace it.
+func (e ComponentEvidence) LegacyFormat() bool {
+	if e.Snapshot.Format < 2 {
+		return true
+	}
+	for _, s := range e.Segments {
+		if s.Format < 2 {
+			return true
+		}
+	}
+	return false
+}
+
+// decodeStored reads a stored revision document. Revision files written by
+// the current tooling are native documents; files written by the v1 tooling
+// are decoded through the legacy path so migrations and lineage checks can
+// read old revisions. New writes always use the native format.
+func decodeStored(b []byte) (ComponentEvidence, error) {
+	var probe struct {
+		Format int `json:"format"`
+	}
+	if err := json.Unmarshal(b, &probe); err != nil {
+		return ComponentEvidence{}, err
+	}
+	if probe.Format == 1 {
+		return DecodeLegacyV1(b)
+	}
+	var e ComponentEvidence
+	if err := json.Unmarshal(b, &e); err != nil {
+		return ComponentEvidence{}, err
+	}
+	return e, nil
+}
+
 func DecodeLegacyV1(b []byte) (ComponentEvidence, error) {
 	var v LegacyV1
 	if err := json.Unmarshal(b, &v); err != nil {

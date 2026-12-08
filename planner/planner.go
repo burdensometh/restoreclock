@@ -57,6 +57,10 @@ func (b *Builder) Build(reg source.Registry, all map[string]evidence.ComponentEv
 			reasons = append(reasons, Reason{Component: id, Code: "invalid_evidence", Detail: err.Error()})
 			continue
 		}
+		if e.LegacyFormat() {
+			reasons = append(reasons, Reason{Component: id, Code: "legacy_evidence", Detail: "evidence still carries v1-declared boundaries that were never re-scanned from the original entries; run the v1-to-v2 migration before planning"})
+			continue
+		}
 		if e.Revoked {
 			reasons = append(reasons, Reason{Component: id, Code: "revoked_evidence", Detail: e.RevokeReason})
 			continue

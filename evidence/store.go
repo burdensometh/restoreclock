@@ -112,8 +112,8 @@ func (s *Store) latestUnlocked(component string) (ComponentEvidence, error) {
 	if err != nil {
 		return ComponentEvidence{}, err
 	}
-	var e ComponentEvidence
-	if err := json.Unmarshal(b, &e); err != nil {
+	e, err := decodeStored(b)
+	if err != nil {
 		return ComponentEvidence{}, err
 	}
 	return e, e.Validate()
